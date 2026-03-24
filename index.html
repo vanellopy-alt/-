@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Lopy Dashboard - Market Intelligence</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <!-- Firebase SDKs -->
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;900&display=swap');
+        body { font-family: 'Inter', sans-serif; background-color: #f8fafc; color: #0f172a; }
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+        .shadow-lopy { box-shadow: 0 20px 25px -5px rgb(0 0 0 / 0.1), 0 8px 10px -6px rgb(0 0 0 / 0.1); }
+        @media print { .print\:hidden { display: none !important; } }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useMemo, useEffect, useRef } = React;
+
+        // 안정적인 인라인 SVG 아이콘 컴포넌트 (Fragment 수정 완료)
+        const Icon = ({ type, size = 20, className = "" }) => {
+            const icons = {
+                chart: <path d="M18 20V10M12 20V4M6 20v-6" />,
+                upload: <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12" />,
+                sparkles: <path d="m12 3 1.912 5.813a2 2 0 0 0 1.275 1.275L21 12l-5.813 1.912a2 2 0 0 0-1.275 1.275L12 21l-1.912-5.813a2 2 0 0 0-1.275-1.275L3 12l5.813-1.912a2 2 0 0 0 1.275-1.275L12 3Z" />,
+                search: (
+                    <React.Fragment>
+                        <circle cx="11" cy="11" r="8" />
+                        <path d="m21 21-4.3-4.3" />
+                    </React.Fragment>
+                ),
+                grid: (
+                    <React.Fragment>
+                        <rect width="7" height="7" x="3" y="3" rx="1" />
+                        <rect width="7" height="7" x="14" y="3" rx="1" />
+                        <rect width="7" height="7" x="14" y="14" rx="1" />
+                        <rect width="7" height="7" x="3" y="14" rx="1" />
+                    </React.Fragment>
+                ),
+                trend: (
+                    <React.Fragment>
+                        <polyline points="22 7 13.5 15.5 8.5 10.5 2 17" />
+                        <polyline points="16 7 22 7 22 13" />
+                    </React.Fragment>
+                ),
+                share: (
+                    <React.Fragment>
+                        <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" />
+                        <polyline points="16 6 12 2 8 6" />
+                        <line x1="12" x2="12" y1="2" y2="15" />
+                    </React.Fragment>
+                ),
+                globe: (
+                    <React.Fragment>
+                        <circle cx="12" cy="12" r="10" />
+                        <path d="M12 2a14.5 14.5 0 0 0 0 20" />
+                        <path d="M2 12h20" />
+                    </React.Fragment>
+                ),
+                close: <path d="M18 6 6 18M6 6l12 12" />
+            };
+            return (
+                <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>
+                    {icons[type]}
+                </svg>
+            );
+        };
+
+        const App = () => {
+            const [data, setData] = useState([]);
+            const [selectedCategory, setSelectedCategory] = useState('all');
+            const [searchTerm, setSearchTerm] = useState('');
+            const [isLoading, setIsLoading] = useState(false);
+            const [shareId, setShareId] = useState('');
+            const [copyFeedback, setCopyFeedback] = useState(null);
+            const [showSummaryModal, setShowSummaryModal] = useState(false);
+            const [isSaving, setIsSaving] = useState(false);
+
+            // Firebase 초기화
+            const firebaseConfig = JSON.parse(__firebase_config);
+            if (!firebase.apps.length) {
+                firebase.initializeApp(firebaseConfig);
+            }
+            const db = firebase.firestore();
+            const auth = firebase.auth();
+            const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+
+            useEffect(() => {
+                const initAuth = async () => {
+                    if (!auth.currentUser) {
+                        try {
+                            await auth.signInAnonymously();
+                        } catch (e) { console.error("Auth failed", e); }
+                    }
+                    const urlParams = new URLSearchParams(window.location.search);
+                    const idFromUrl = urlParams.get('id');
+                    if (idFromUrl) {
+                        loadSharedReport(idFromUrl.toUpperCase());
+                    }
+                };
+                initAuth();
+            }, []);
+
+            const loadSharedReport = async (id) => {
+                setIsLoading(true);
+                try {
+                    const docRef = db.collection('artifacts').doc(appId).collection('public').doc('data').collection('reports').doc(id);
+                    const docSnap = await docRef.get();
+                    if (docSnap.exists) {
+                        const report = docSnap.data();
+                        setData(report.data);
+                        setSelectedCategory(report.selectedCategory || 'all');
+                        setShareId(id);
+                    }
+                } catch (e) { console.error(e); }
+                setIsLoading(false);
+            };
+
+            const saveReport = async () => {
+                if (data.length === 0 || isSaving) return;
+                setIsSaving(true);
+                const newId = Math.random().toString(36).substring(2, 10).toUpperCase();
+                try {
+                    await db.collection('artifacts').doc(appId).collection('public').doc('data').collection('reports').doc(newId).set({
+                        data, 
+                        selectedCategory, 
+                        createdAt: new Date().toISOString()
+                    });
+                    setShareId(newId);
+                } catch (e) { alert("저장 실패!"); }
+                setIsSaving(false);
+            };
+
+            const handleFileUpload = (event) => {
+                const file = event.target.files[0];
+                if (!file) return;
+                setIsLoading(true);
+                const reader = new FileReader();
+                reader.onload = (e) => {
+                    const text = e.target.result;
+                    const rows = text.split(/\r?\n/).slice(1);
+                    const parsed = rows.map(row => {
+                        const cols = row.match(/(".*?"|[^,]+)(?=\s*,|\s*$)/g);
+                        if (cols && cols.length >= 7) {
+                            return {
+                                brand: cols[1]?.replace(/"/g, ''),
+                                name: cols[3]?.replace(/"/g, ''),
+                                modelNo: cols[2]?.replace(/"/g, ''),
+                                category: cols[4]?.replace(/"/g, '').trim(),
+                                value: parseFloat(cols[6]?.replace(/"/g, '')) || 0,
+                            };
+                        }
+                        return null;
+                    }).filter(Boolean);
+                    setData(parsed);
+                    setShareId('');
+                    setIsLoading(false);
+                };
+                reader.readAsText(file, 'UTF-8');
+            };
+
+            const rankedData = useMemo(() => {
+                let filtered = [...data];
+                if (selectedCategory !== 'all') filtered = filtered.filter(d => d.category === selectedCategory);
+                if (searchTerm) {
+                    const lowSearch = searchTerm.toLowerCase();
+                    filtered = filtered.filter(d => 
+                        d.name.toLowerCase().includes(lowSearch) || 
+                        d.brand.toLowerCase().includes(lowSearch) ||
+                        d.modelNo.toLowerCase().includes(lowSearch)
+                    );
+                }
+                return filtered.sort((a, b) => b.value - a.value).map((d, i) => ({ ...d, rank: i + 1 }));
+            }, [data, selectedCategory, searchTerm]);
+
+            const maxValue = useMemo(() => Math.max(...data.map(d => d.value), 0.1), [data]);
+
+            const copyToClipboard = (text, type) => {
+                const el = document.createElement('textarea');
+                el.value = text;
+                document.body.appendChild(el);
+                el.select();
+                document.execCommand('copy');
+                document.body.removeChild(el);
+                setCopyFeedback(type);
+                setTimeout(() => setCopyFeedback(null), 2000);
+            };
+
+            const getSummaryText = () => {
+                const top5 = rankedData.slice(0, 5);
+                const cat = selectedCategory === 'all' ? '전체' : selectedCategory.toUpperCase();
+                return `📊 [Lopy Dashboard] ${cat} 랭킹 리포트\n\n총 ${rankedData.length}개 항목 분석\n\n` + 
+                    top5.map(d => `${d.rank}위. [${d.brand}] ${d.name} (${d.value}pt)`).join('\n') +
+                    (shareId ? `\n\n🔗 상세 확인: ${window.location.origin}${window.location.pathname}?id=${shareId}` : "");
+            };
+
+            return (
+                <div className="min-h-screen flex flex-col">
+                    <nav className="h-20 bg-slate-900 text-white flex items-center justify-between px-8 shadow-xl print:hidden z-50">
+                        <div className="flex items-center gap-4">
+                            <div className="p-2.5 bg-indigo-500 rounded-xl shadow-lg shadow-indigo-500/20">
+                                <Icon type="chart" className="text-white" />
+                            </div>
+                            <div>
+                                <h1 className="text-xl font-black tracking-tighter uppercase leading-none">Lopy Dashboard</h1>
+                                <p className="text-[10px] text-slate-400 font-bold tracking-widest uppercase mt-1">Market Intelligence</p>
+                            </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                            {data.length > 0 && (
+                                <button onClick={() => setShowSummaryModal(true)} className="bg-indigo-500 hover:bg-indigo-400 text-white px-5 py-2.5 rounded-xl font-bold text-sm flex items-center gap-2 transition-all">
+                                    <Icon type="sparkles" size={16} /> 요약 리포트
+                                </button>
+                            )}
+                            {data.length > 0 && !shareId && (
+                                <button onClick={saveReport} disabled={isSaving} className="bg-slate-700 hover:bg-slate-600 text-white px-5 py-2.5 rounded-xl font-bold text-sm flex items-center gap-2 transition-all">
+                                    {isSaving ? <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin"></span> : <Icon type="share" size={16} />} 저장
+                                </button>
+                            )}
+                            <label className="bg-white text-slate-900 px-5 py-2.5 rounded-xl hover:bg-slate-100 cursor-pointer font-black text-sm flex items-center gap-2 transition-all border border-slate-200">
+                                <Icon type="upload" size={16} /> {data.length > 0 ? "데이터 교체" : "CSV 불러오기"}
+                                <input type="file" accept=".csv" onChange={handleFileUpload} className="hidden" />
+                            </label>
+                        </div>
+                    </nav>
+
+                    <main className="flex-1 p-6 md:p-10 max-w-7xl mx-auto w-full">
+                        {isLoading ? (
+                            <div className="py-40 text-center flex flex-col items-center">
+                                <div className="w-16 h-16 border-4 border-indigo-500 border-t-transparent rounded-full animate-spin mb-4"></div>
+                                <p className="font-black text-slate-800">데이터 로드 중...</p>
+                            </div>
+                        ) : data.length === 0 ? (
+                            <div className="py-40 text-center flex flex-col items-center animate-in fade-in duration-700">
+                                <div className="w-24 h-24 bg-slate-100 rounded-[2rem] flex items-center justify-center text-slate-300 mb-8">
+                                    <Icon type="upload" size={48} />
+                                </div>
+                                <h2 className="text-4xl font-black text-slate-900 mb-4 tracking-tighter uppercase">Market Analyzer</h2>
+                                <p className="text-slate-500 max-w-sm leading-relaxed mb-10">분석할 CSV 파일을 업로드하거나 공유된 리포트 링크를 통해 상세 정보를 확인하세요.</p>
+                                <label className="bg-indigo-600 text-white px-10 py-4 rounded-2xl font-black text-lg shadow-xl shadow-indigo-200 cursor-pointer hover:bg-indigo-700 transition-all">
+                                    CSV 파일 업로드
+                                    <input type="file" accept=".csv" onChange={handleFileUpload} className="hidden" />
+                                </label>
+                            </div>
+                        ) : (
+                            <div className="animate-in fade-in slide-in-from-bottom-4 duration-700">
+                                {shareId && (
+                                    <div className="mb-8 bg-indigo-600 p-8 rounded-[2.5rem] text-white flex flex-col md:flex-row items-center justify-between gap-6 shadow-lopy">
+                                        <div className="flex items-center gap-5">
+                                            <div className="w-14 h-14 bg-white/20 backdrop-blur-md rounded-2xl flex items-center justify-center border border-white/30"><Icon type="globe" size={28} /></div>
+                                            <div>
+                                                <h4 className="font-black text-xl leading-tight">리포트 공유가 생성되었습니다.</h4>
+                                                <p className="text-indigo-100 text-sm mt-1 opacity-80">주소창의 링크를 복사하여 셀러에게 전달하세요.</p>
+                                            </div>
+                                        </div>
+                                        <button onClick={() => copyToClipboard(window.location.href + (window.location.search ? "" : "?id=" + shareId), 'link')} className="px-8 py-3.5 bg-white text-indigo-600 rounded-xl font-black shadow-lg hover:bg-slate-50 transition-all whitespace-nowrap">
+                                            {copyFeedback === 'link' ? "주소 복사됨!" : "공유 링크 복사"}
+                                        </button>
+                                    </div>
+                                )}
+
+                                <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-10">
+                                    <div className="bg-white p-8 rounded-[2rem] border border-slate-100 shadow-sm flex flex-col">
+                                        <span className="text-[10px] font-black text-slate-400 uppercase tracking-[0.2em] mb-2 font-mono">Total Items</span>
+                                        <div className="flex items-center justify-between">
+                                            <h3 className="text-4xl font-black text-slate-900 tracking-tighter">{data.length.toLocaleString()}</h3>
+                                            <div className="w-12 h-12 bg-indigo-50 rounded-2xl flex items-center justify-center text-indigo-600"><Icon type="grid" /></div>
+                                        </div>
+                                    </div>
+                                    <div className="bg-white p-8 rounded-[2rem] border border-slate-100 shadow-sm flex flex-col">
+                                        <span className="text-[10px] font-black text-slate-400 uppercase tracking-[0.2em] mb-2 font-mono">Max Growth</span>
+                                        <div className="flex items-center justify-between">
+                                            <h3 className="text-4xl font-black text-slate-900 tracking-tighter">{maxValue.toLocaleString()}</h3>
+                                            <div className="w-12 h-12 bg-emerald-50 rounded-2xl flex items-center justify-center text-emerald-600"><Icon type="trend" /></div>
+                                        </div>
+                                    </div>
+                                    <div className="bg-slate-900 p-8 rounded-[2.5rem] shadow-xl text-white relative overflow-hidden">
+                                        <span className="text-[10px] font-black text-slate-500 uppercase tracking-[0.2em] mb-2 font-mono">Segment View</span>
+                                        <h3 className="text-3xl font-black truncate tracking-tighter">{selectedCategory === 'all' ? 'ALL VIEW' : selectedCategory.toUpperCase()}</h3>
+                                        <div className="absolute -right-4 -bottom-4 opacity-10"><Icon type="chart" size={100} /></div>
+                                    </div>
+                                </div>
+
+                                <div className="print:hidden mb-10">
+                                    <div className="relative mb-8 group">
+                                        <div className="absolute left-6 top-1/2 -translate-y-1/2 text-slate-300 group-focus-within:text-indigo-500 transition-colors"><Icon type="search" size={24} /></div>
+                                        <input type="text" placeholder="상품명, 브랜드, 모델번호 검색..." className="w-full pl-16 pr-8 py-6 bg-white border border-slate-200 rounded-3xl focus:outline-none focus:ring-4 focus:ring-indigo-100 shadow-sm font-bold text-xl transition-all" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} />
+                                    </div>
+                                    <div className="flex overflow-x-auto pb-4 gap-2 no-scrollbar">
+                                        {[...new Set(data.map(d => d.category))].sort().concat('all').map(cat => (
+                                            <button key={cat} onClick={() => setSelectedCategory(cat)} className={`px-8 py-4 rounded-2xl text-[11px] font-black whitespace-nowrap border-2 transition-all uppercase tracking-[0.2em] shadow-sm ${selectedCategory === cat ? 'bg-indigo-600 border-indigo-600 text-white shadow-indigo-200' : 'bg-white text-slate-400 border-slate-100 hover:border-slate-300'}`}>
+                                                {cat === 'all' ? 'View All Items ⚡' : cat}
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+
+                                <div className="bg-white rounded-[3rem] shadow-2xl shadow-slate-200/50 border border-slate-100 overflow-hidden print:border-none">
+                                    <table className="w-full text-left">
+                                        <thead>
+                                            <tr className="bg-slate-900 text-slate-400 text-[10px] uppercase tracking-[0.3em] font-black border-b border-slate-800">
+                                                <th className="px-10 py-7 text-center w-24">Rank</th>
+                                                <th className="px-6 py-7">Product Details</th>
+                                                <th className="px-6 py-7 text-center">Category</th>
+                                                <th className="px-6 py-7 text-right">Momentum</th>
+                                                <th className="px-10 py-7 w-64 print:hidden text-center">Market Power</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-slate-50 font-sans text-[14px]">
+                                            {rankedData.map((item) => (
+                                                <tr key={`${item.brand}-${item.name}-${item.rank}`} className="hover:bg-slate-50/80 transition-colors group">
+                                                    <td className="px-10 py-8 text-center">
+                                                        <div className={`w-12 h-12 rounded-2xl flex items-center justify-center mx-auto font-black text-lg border-2 transition-all ${item.rank === 1 ? 'bg-indigo-600 text-white border-indigo-700 shadow-md' : 'bg-white text-slate-400 border-slate-100'}`}>
+                                                            {item.rank}
+                                                        </div>
+                                                    </td>
+                                                    <td className="px-6 py-8">
+                                                        <div className="text-[10px] font-black text-indigo-600 mb-1.5 uppercase tracking-widest">{item.brand}</div>
+                                                        <div className="text-[17px] font-bold text-slate-900 leading-tight mb-2 tracking-tight group-hover:text-indigo-700 transition-colors">{item.name}</div>
+                                                        <div className="text-[10px] text-slate-400 font-mono bg-slate-50 px-2.5 py-1 rounded-lg border border-slate-100 w-fit">{item.modelNo}</div>
+                                                    </td>
+                                                    <td className="px-6 py-8 text-center">
+                                                        <span className="text-[10px] font-black bg-slate-100 text-slate-500 px-3.5 py-1.5 rounded-full uppercase tracking-tighter">
+                                                            {item.category}
+                                                        </span>
+                                                    </td>
+                                                    <td className="px-6 py-8 text-right font-mono font-black text-2xl text-slate-900 tracking-tighter">
+                                                        {item.value.toLocaleString(undefined, { minimumFractionDigits: 1 })}
+                                                    </td>
+                                                    <td className="px-10 py-8 print:hidden">
+                                                        <div className="w-full bg-slate-100 h-3 rounded-full overflow-hidden shadow-inner relative">
+                                                            <div className={`h-full rounded-full transition-all duration-1000 ${item.rank === 1 ? 'bg-indigo-600' : 'bg-indigo-400'}`} style={{ width: `${(item.value / maxValue) * 100}%` }}></div>
+                                                        </div>
+                                                        <div className="flex justify-between text-[10px] font-black text-slate-300 uppercase mt-2 tracking-tighter">
+                                                            <span>Share Index</span>
+                                                            <span className={item.rank <= 3 ? "text-indigo-600" : ""}>{Math.round((item.value/maxValue)*100)}%</span>
+                                                        </div>
+                                                    </td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        )}
+                    </main>
+
+                    {/* Summary Modal */}
+                    {showSummaryModal && (
+                        <div className="fixed inset-0 bg-slate-900/90 backdrop-blur-xl z-[100] flex items-center justify-center p-4">
+                            <div className="bg-white rounded-[3rem] w-full max-w-xl overflow-hidden shadow-2xl animate-in zoom-in-95 duration-300">
+                                <div className="bg-slate-900 p-12 text-white relative">
+                                    <button onClick={() => setShowSummaryModal(false)} className="absolute top-10 right-10 text-slate-400 hover:text-white transition-colors"><Icon type="close" size={24} /></button>
+                                    <div className="flex items-center gap-3 mb-4">
+                                        <Icon type="sparkles" className="text-indigo-400" />
+                                        <span className="text-xs font-black uppercase tracking-[0.3em] text-indigo-400 font-mono">Lopy Analytic Bot</span>
+                                    </div>
+                                    <h3 className="text-4xl font-black tracking-tighter leading-tight">마켓 요약 리포트가<br/>준비되었습니다.</h3>
+                                </div>
+                                <div className="p-12">
+                                    <div className="bg-slate-50 border-2 border-slate-100 rounded-[2rem] p-8 font-mono text-xs whitespace-pre-wrap max-h-[350px] overflow-y-auto mb-10 leading-relaxed text-slate-600 scrollbar-hide select-all">
+                                        {getSummaryText()}
+                                    </div>
+                                    <button onClick={() => copyToClipboard(getSummaryText(), 'summary')} className={`w-full py-5 rounded-2xl font-black text-xl transition-all shadow-2xl flex items-center justify-center gap-3 ${copyFeedback === 'summary' ? 'bg-emerald-500 text-white shadow-emerald-200' : 'bg-indigo-600 text-white shadow-indigo-200 hover:bg-indigo-700'}`}>
+                                        {copyFeedback === 'summary' ? <Icon type="sparkles" /> : <Icon type="share" />}
+                                        {copyFeedback === 'summary' ? "SUMMARY COPIED!" : "리포트 전체 복사"}
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
